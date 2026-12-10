@@ -38,6 +38,12 @@ ZIPALIGN=$(tool zipalign -h)
 APKSIGNER=$(tool apksigner version)
 [ -f "$JAR" ] || { echo "build-apk-java.sh: no android.jar (ANDROID_JAR)" >&2; exit 1; }
 
+# The base's version, so the package is the one it replaces (aapt2 reads its manifest).
+VERSION=$("$AAPT2" dump badging "$BASE" 2>/dev/null |
+    sed -n "s/^package:.*versionCode='\([0-9]*\)'.*versionName='\([^']*\)'.*/\1 \2/p" | head -1)
+CODE=${VERSION% *}; NAME=${VERSION#* }
+[ -n "${CODE:-}" ] || { echo "build-apk-java.sh: no version in $BASE" >&2; exit 1; }
+
 WORK=$REPO/build/java-only
 rm -rf "$WORK"
 mkdir -p "$WORK/gen" "$WORK/classes" "$WORK/dex" "$WORK/base" "$(dirname "$OUT")"
@@ -47,7 +53,7 @@ echo "build-apk-java.sh: $AAPT2, $D8, $JAR, over $BASE"
 "$AAPT2" compile --dir "$REPO/app/res" -o "$WORK/res.zip"
 "$AAPT2" link -o "$WORK/app.unsigned.apk" -I "$JAR" \
     --manifest "$REPO/app/AndroidManifest.xml" -R "$WORK/res.zip" --java "$WORK/gen" \
-    --min-sdk-version 26 --target-sdk-version 33 --version-code 1 --version-name 0.1 \
+    --min-sdk-version 26 --target-sdk-version 33 --version-code "$CODE" --version-name "$NAME" \
     --auto-add-overlay
 
 # The code: Java 8's bytecode, as the app's own build makes it. A platform's android.jar has
