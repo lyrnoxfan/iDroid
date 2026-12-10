@@ -501,6 +501,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int gestureFinger = -1;   // main thread: the slot of the finger a gesture may be
     private float downX, downY;       // where it went down, of the panel
     private boolean gestureOurs;      // main thread: its touches are the gesture's, not iOS's
+    private boolean gestureFired;     // main thread: this touch has already made its gesture
 
     /** 0: no gesture yet, 1: back (to the left edge), 2: Home (from the top down). */
     private int gestureKind(float x, float y) {
@@ -589,10 +590,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
                 int f = fingerOf(e.getPointerId(i), true);
+                if (f < 0) {  // a touch the system never ended left its slot behind
+                    java.util.Arrays.fill(pointerOfFinger, -1);
+                    f = fingerOf(e.getPointerId(i), true);
+                }
                 if (f >= 0) send(timeOf(e), f, PanelLink.DOWN, e.getX(i), e.getY(i));
                 if (f >= 0 && e.getPointerCount() == 1) {
                     gestureFinger = f;
                     gestureOurs = false;
+                    gestureFired = false;
                     downX = panelX(e.getX(i));
                     downY = panelY(e.getY(i));
                 } else {
@@ -601,9 +607,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 break;
             }
             case MotionEvent.ACTION_MOVE: {
-                if (gestureFinger >= 0 && e.getPointerCount() == 1) {
+                if (gestureFinger >= 0 && !gestureFired && e.getPointerCount() == 1) {
                     int kind = gestureKind(panelX(e.getX(0)), panelY(e.getY(0)));
                     if (kind != 0) {
+                        gestureFired = true;
                         // The touch iOS has had ends here; the gesture takes the finger over.
                         int f = gestureFinger;
                         send(timeOf(e), f, PanelLink.UP, e.getX(0), e.getY(0));
