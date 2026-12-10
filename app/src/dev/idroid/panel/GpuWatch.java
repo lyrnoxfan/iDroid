@@ -17,9 +17,13 @@ import java.io.RandomAccessFile;
  * them: backboardd builds one ("luma boost"), is refused, and aborts on the nil pipeline --
  * SpringBoard dies with it and launchd starts both again, forever, on the boot screen.
  *
- * This watch reads ikernel's log for that abort, and where it happens boots the same system
- * again on the CPU: the file `no-gpu` is what Gpu.start reads, and it stays, so the next
- * starts draw on the CPU from the first moment (slower, and a system).
+ * That pipeline is the first boot's: the same device draws with the GPU from the next start
+ * on, once the system has been through its first setup (a device where this was seen drew
+ * 489 render passes a second through the host afterwards). So the fallback here is for the
+ * boot that cannot get through, not for the device: `no-gpu` -- what Gpu.start reads --
+ * is written, the same system boots on the CPU, and when its Home Screen is up the file
+ * goes again, so the next start asks for the GPU. A device that is refused every time
+ * keeps the file after {@link #TRIES_WITH_GPU} boots.
  */
 final class GpuWatch implements Runnable {
     private static final String TAG = "iDroid";
@@ -27,6 +31,12 @@ final class GpuWatch implements Runnable {
     private static final String ABORT = "Metal failed to build render pipeline";
     /** A system that has not said its Home Screen is up in this long is not going to. */
     private static final long PATIENCE = 120_000;
+    /** How long the boot that fell back has to reach its Home Screen, before `no-gpu` stays. */
+    private static final long PATIENCE_HOME = 600_000;
+    /** Boots that may fall back and ask for the GPU again; after these the CPU stays. */
+    private static final int TRIES_WITH_GPU = 2;
+    private static final String PREFS = "gpu";
+    private static final String FALLBACKS = "fallbacks";
 
     private final Context app;
     private final PanelView panel;
@@ -49,7 +59,10 @@ final class GpuWatch implements Runnable {
         File home = Kernel.home(app), log = new File(home, "ikernel.log");
         long deadline = System.currentTimeMillis() + PATIENCE;
         while (System.currentTimeMillis() < deadline) {
-            if (homeReady(home)) return;  // the system is up: nothing to fall back from
+            if (homeReady(home)) {  // it got there with the GPU: this device keeps it
+                fallbacks(0);
+                return;
+            }
             if (says(log, ABORT)) {
                 fallback(home);
                 return;
@@ -68,7 +81,7 @@ final class GpuWatch implements Runnable {
         return new File(home, "root/private/var/idroid/home-ready").exists();
     }
 
-    /** Once: the CPU for this device from now on, and the system booted again on it. */
+    /** The CPU for this boot, and the GPU asked for again once the system is up. */
     private void fallback(File home) {
         try {
             if (!new File(home, "no-gpu").createNewFile()) return;  // said already
@@ -76,9 +89,44 @@ final class GpuWatch implements Runnable {
             Log.w(TAG, "cannot write no-gpu: staying on the boot screen", e);
             return;
         }
-        Log.w(TAG, "the GPU cannot build iOS's pipelines here: booting on the CPU (no-gpu)");
+        int tries = fallbacks() + 1;
+        fallbacks(tries);
+        Log.w(TAG, "the GPU cannot build this boot's pipelines: booting on the CPU (no-gpu), try " + tries);
         panel.setStatus(app.getString(R.string.status_no_gpu), app.getString(R.string.status_no_gpu_detail));
         Kernel.reboot(app);  // boot() alone would find this one still running
+        if (tries <= TRIES_WITH_GPU) askAgainWhenUp(home);
+    }
+
+    /**
+     * The system this fallback booted, once its Home Screen is up, has been through the setup
+     * whose pipelines the GPU could not build: `no-gpu` goes, and the next start draws with
+     * the GPU again.
+     */
+    private void askAgainWhenUp(File home) {
+        Thread again = new Thread(() -> {
+            long deadline = System.currentTimeMillis() + PATIENCE_HOME;
+            while (System.currentTimeMillis() < deadline) {
+                if (homeReady(home)) {
+                    if (new File(home, "no-gpu").delete()) Log.i(TAG, "the GPU is asked for again");
+                    return;
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "gpu-again");
+        again.setDaemon(true);
+        again.start();
+    }
+
+    private int fallbacks() {
+        return app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(FALLBACKS, 0);
+    }
+
+    private void fallbacks(int n) {
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(FALLBACKS, n).apply();
     }
 
     /** Says `what` in the first 64 KiB of the log (it grows: the boot's own messages are there). */
