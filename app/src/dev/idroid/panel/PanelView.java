@@ -473,6 +473,84 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    private float panelX(float px) {
+        synchronized (lock) {
+            return Math.max(0f, Math.min(1f, (px - screen.left) / screen.width()));
+        }
+    }
+
+    // ---- the panel's own gestures ----
+    //
+    // Android's gestures take the screen's edges: its back comes in from the left edge, its
+    // Home from the bottom. iOS's are the same two edges, so a finger the system would take
+    // never reaches the panel and iOS never sees its gesture. These are the other way round,
+    // in the room Android leaves: a finger from inside the panel out to the left edge is
+    // iOS's back (the page pops, as it does from the edge), and one from the top down is its
+    // Home (the app goes back to the Home Screen). Both are what iOS asks for, injected at
+    // the edge it looks at -- the finger the user moved is not sent at all.
+
+    /** How far a finger goes, of the panel, before it is a gesture and not a touch. */
+    private static final float BACK_SPAN = 0.12f, HOME_SPAN = 0.18f;
+    /** A Home's finger starts inside this much of the panel's top, not at its edge. */
+    private static final float HOME_TOP = 0.12f;
+    private static final int GESTURE_STEPS = 6;
+    private static final long GESTURE_STEP_MS = 12;
+    /** Where a Home's finger goes in at, of the panel: under the bottom edge, as iOS wants. */
+    private static final float HOME_EDGE_Y = 1.0f, HOME_END_Y = 0.5f;
+
+    private int gestureFinger = -1;   // main thread: the slot of the finger a gesture may be
+    private float downX, downY;       // where it went down, of the panel
+    private boolean gestureOurs;      // main thread: its touches are the gesture's, not iOS's
+
+    /** 0: no gesture yet, 1: back (to the left edge), 2: Home (from the top down). */
+    private int gestureKind(float x, float y) {
+        float dx = x - downX, dy = y - downY;
+        if (dx <= -BACK_SPAN && -dx > 2 * Math.abs(dy)) return 1;
+        if (dy >= HOME_SPAN && dy > 2 * Math.abs(dx) && downY <= HOME_TOP) return 2;
+        return 0;
+    }
+
+    /** iOS's back: a finger in over its left edge, out to where a page pops. */
+    private void injectBack(float y) {
+        if (backFinger >= 0) return;  // the system's own back is under way
+        int f = fingerOf(SYNTHETIC, true);
+        if (f < 0) return;
+        backFinger = f;
+        backEnding = true;
+        link.touch(0, f, PanelLink.DOWN, 0f, y);
+        for (int s = 1; s <= GESTURE_STEPS; ++s) {
+            final int step = s;
+            postDelayed(() -> {
+                float x = BACK_COMMIT_X * step / GESTURE_STEPS;
+                link.touch(0, f, PanelLink.MOVE, x, y);
+                if (step == GESTURE_STEPS) {
+                    link.touch(0, f, PanelLink.UP, x, y);
+                    pointerOfFinger[f] = -1;
+                    backFinger = -1;
+                    backEnding = false;
+                }
+            }, s * GESTURE_STEP_MS);
+        }
+    }
+
+    /** iOS's Home: a finger in under its bottom edge, up to the middle, quickly. */
+    private void injectHome() {
+        int f = fingerOf(SYNTHETIC, true);
+        if (f < 0) return;
+        link.touch(0, f, PanelLink.DOWN, 0.5f, HOME_EDGE_Y);
+        for (int s = 1; s <= GESTURE_STEPS; ++s) {
+            final int step = s;
+            postDelayed(() -> {
+                float y = HOME_EDGE_Y + (HOME_END_Y - HOME_EDGE_Y) * step / GESTURE_STEPS;
+                link.touch(0, f, PanelLink.MOVE, 0.5f, y);
+                if (step == GESTURE_STEPS) {
+                    link.touch(0, f, PanelLink.UP, 0.5f, y);
+                    pointerOfFinger[f] = -1;
+                }
+            }, s * GESTURE_STEP_MS);
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;
@@ -499,15 +577,44 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             return true;
         }
+        if (gestureOurs) {  // the gesture has the finger; iOS heard of it from the injection
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                gestureOurs = false;
+                gestureFinger = -1;
+            }
+            return true;
+        }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
                 int f = fingerOf(e.getPointerId(i), true);
                 if (f >= 0) send(timeOf(e), f, PanelLink.DOWN, e.getX(i), e.getY(i));
+                if (f >= 0 && e.getPointerCount() == 1) {
+                    gestureFinger = f;
+                    gestureOurs = false;
+                    downX = panelX(e.getX(i));
+                    downY = panelY(e.getY(i));
+                } else {
+                    gestureFinger = -1;  // more than one finger down: no gesture of the panel's
+                }
                 break;
             }
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_MOVE: {
+                if (gestureFinger >= 0 && e.getPointerCount() == 1) {
+                    int kind = gestureKind(panelX(e.getX(0)), panelY(e.getY(0)));
+                    if (kind != 0) {
+                        // The touch iOS has had ends here; the gesture takes the finger over.
+                        int f = gestureFinger;
+                        send(timeOf(e), f, PanelLink.UP, e.getX(0), e.getY(0));
+                        pointerOfFinger[f] = -1;
+                        gestureFinger = -1;
+                        gestureOurs = true;
+                        if (kind == 1) injectBack(panelY(e.getY(0)));
+                        else injectHome();
+                        break;
+                    }
+                }
                 // Every sample the system batched, so fast swipes keep their shape, each with
                 // its own time and in the order of those: they all arrive in one moment.
                 for (int h = 0; h <= e.getHistorySize(); ++h) {
@@ -521,6 +628,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     }
                 }
                 break;
+            }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex();
@@ -529,6 +637,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     send(timeOf(e), f, PanelLink.UP, e.getX(i), e.getY(i));
                     pointerOfFinger[f] = -1;
                 }
+                if (f == gestureFinger) gestureFinger = -1;
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
