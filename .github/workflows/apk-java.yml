@@ -42,11 +42,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-
+      # The runner's own SDK, not android-actions/setup-android: that one asks for the `tools`
+      # package, which the cmdline-tools it finds no longer have, and the step fails there.
       - name: build-tools and platform
-        run: sdkmanager "build-tools;34.0.0" "platforms;android-34" > /dev/null
+        run: |
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          echo "ANDROID_HOME=$ANDROID_HOME, $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "build-tools;34.0.0" "platforms;android-34" > /dev/null
+          ls "$ANDROID_HOME/build-tools/34.0.0/d8" "$ANDROID_HOME/platforms/android-34/android.jar"
 
       - name: Base APK
         env:
