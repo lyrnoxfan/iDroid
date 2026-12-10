@@ -54,7 +54,7 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
-        GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
+        GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         java.util.List<String> hardware = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
         gpu = !hardware.isEmpty();
         cmd.addAll(hardware);
@@ -73,6 +73,16 @@ final class Kernel {
             Log.e(TAG, "cannot start ikernel", e);
             return State.FAILED;
         }
+    }
+
+    /**
+     * Stops what is left of the boot under way and boots again, where boot() would find it
+     * still running and say nothing changed: the GPU's fallback (GpuWatch) does.
+     */
+    static synchronized State reboot(Context c) {
+        killAll();
+        process = null;
+        return boot(c);
     }
 
     /**
